@@ -9,6 +9,12 @@ echo ""
 
 # Backend tests
 echo "==> Running backend tests..."
+if [ -f "$ROOT_DIR/backend/.env" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ -z "$line" || "$line" =~ ^# ]] && continue
+    export "$line"
+  done < "$ROOT_DIR/backend/.env"
+fi
 if (cd "$ROOT_DIR/backend" && npm test); then
   echo "    Backend tests passed."
 else
