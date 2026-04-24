@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { getDb } from "../db/connection.js";
+import { query, queryOne } from "../db/connection.js";
 import { createError } from "../middleware/errorHandler.js";
 
 const router = Router();
@@ -7,13 +7,12 @@ const router = Router();
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
 // GET /api/habits/:id/contributions — get contributions for a habit
-router.get("/:id/contributions", (req, res, next) => {
+router.get("/:id/contributions", async (req, res, next) => {
   try {
-    const db = getDb();
     const { id } = req.params;
 
     // Verify habit exists
-    const habit = db.prepare("SELECT id FROM habits WHERE id = ? AND user_id = ?").get(id, req.user.id);
+    const habit = await queryOne("SELECT id FROM habits WHERE id = ? AND user_id = ?", [id, req.user.id]);
     if (!habit) {
       throw createError(404, "Hábito no encontrado");
     }
@@ -30,34 +29,28 @@ router.get("/:id/contributions", (req, res, next) => {
       throw createError(400, "Formato de fecha inválido. Usá YYYY-MM-DD");
     }
 
-    const contributions = db.prepare(`
+    const { rows } = await query(`
       SELECT date, count, source, metadata
       FROM contributions
       WHERE habit_id = ? AND date >= ? AND date <= ?
       ORDER BY date ASC
-    `).all(id, from, to);
+    `, [id, from, to]);
 
-    // Parse metadata JSON
-    const parsed = contributions.map((c) => ({
-      ...c,
-      metadata: JSON.parse(c.metadata),
-    }));
-
-    res.json(parsed);
+    // JSONB auto-parses — no need for JSON.parse
+    res.json(rows);
   } catch (err) {
     next(err);
   }
 });
 
 // POST /api/habits/:id/contributions — create/update manual contribution
-router.post("/:id/contributions", (req, res, next) => {
+router.post("/:id/contributions", async (req, res, next) => {
   try {
-    const db = getDb();
     const { id } = req.params;
     const { date, count } = req.body;
 
     // Verify habit exists
-    const habit = db.prepare("SELECT id FROM habits WHERE id = ? AND user_id = ?").get(id, req.user.id);
+    const habit = await queryOne("SELECT id FROM habits WHERE id = ? AND user_id = ?", [id, req.user.id]);
     if (!habit) {
       throw createError(404, "Hábito no encontrado");
     }
@@ -74,25 +67,23 @@ router.post("/:id/contributions", (req, res, next) => {
 
     const source = "manual";
 
-    // UPSERT: INSERT OR REPLACE on UNIQUE(habit_id, date, source)
-    db.prepare(`
+    // UPSERT: INSERT on UNIQUE(habit_id, date, source)
+    await query(`
       INSERT INTO contributions (habit_id, date, count, source)
       VALUES (?, ?, ?, ?)
       ON CONFLICT(habit_id, date, source) DO UPDATE SET
         count = excluded.count
-    `).run(id, date, count, source);
+    `, [id, date, count, source]);
 
     // Return created/updated contribution
-    const contribution = db.prepare(`
+    const contribution = await queryOne(`
       SELECT date, count, source, metadata
       FROM contributions
       WHERE habit_id = ? AND date = ? AND source = ?
-    `).get(id, date, source);
+    `, [id, date, source]);
 
-    res.status(201).json({
-      ...contribution,
-      metadata: JSON.parse(contribution.metadata),
-    });
+    // JSONB auto-parses — no need for JSON.parse
+    res.status(201).json(contribution);
   } catch (err) {
     next(err);
   }

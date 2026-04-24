@@ -1,36 +1,34 @@
-import Database from "better-sqlite3";
-import path from "path";
-import { createTables } from "./schema.js";
+import { neon } from "@neondatabase/serverless";
 
-let db = null;
+let sql = null;
 
-function getDbPath() {
-  return process.env.DB_PATH || path.join(process.cwd(), "data", "habits.db");
-}
-
-function getDb() {
-  if (!db) {
-    const dbPath = getDbPath();
-    db = new Database(dbPath);
-    db.pragma("journal_mode = WAL");
-    db.pragma("foreign_keys = ON");
-    db.pragma("busy_timeout = 5000");
+function getSql() {
+  if (!sql) {
+    if (!process.env.DATABASE_URL) {
+      throw new Error("DATABASE_URL no está configurado en las variables de entorno");
+    }
+    sql = neon(process.env.DATABASE_URL);
   }
-  return db;
+  return sql;
 }
 
-function initDatabase() {
-  const database = getDb();
-  createTables(database);
-  console.log("Base de datos inicializada en:", getDbPath());
-  return database;
+async function query(text, params = []) {
+  const db = getSql();
+  let idx = 0;
+  const pgText = text.replace(/\?/g, () => `$${++idx}`);
+  const rows = await db(pgText, params);
+  return { rows, rowCount: rows.length };
 }
 
-function closeDb() {
-  if (db) {
-    db.close();
-    db = null;
-  }
+async function queryOne(text, params = []) {
+  const { rows } = await query(text, params);
+  return rows[0] || null;
 }
 
-export { getDb, initDatabase, closeDb };
+async function initDatabase() {
+  const { createTables } = await import("./schema.js");
+  await createTables();
+  console.log("Base de datos Postgres inicializada");
+}
+
+export { query, queryOne, initDatabase };

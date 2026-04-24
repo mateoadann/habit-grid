@@ -1,4 +1,4 @@
-import { getDb } from "../db/connection.js";
+import { query, queryOne } from "../db/connection.js";
 
 const STRAVA_AUTH_URL = "https://www.strava.com/oauth/authorize";
 const STRAVA_TOKEN_URL = "https://www.strava.com/api/v3/oauth/token";
@@ -8,7 +8,7 @@ const STRAVA_API_URL = "https://www.strava.com/api/v3";
  * Builds the Strava OAuth authorization URL.
  * Redirects user to Strava to grant access.
  */
-function getAuthorizationUrl() {
+function getAuthorizationUrl(userId) {
   const clientId = process.env.STRAVA_CLIENT_ID;
   const redirectUri = process.env.API_URL + "/api/auth/strava/callback";
 
@@ -22,6 +22,7 @@ function getAuthorizationUrl() {
     response_type: "code",
     scope: "read,activity:read_all",
     approval_prompt: "auto",
+    state: userId,
   });
 
   return `${STRAVA_AUTH_URL}?${params.toString()}`;
@@ -31,7 +32,7 @@ function getAuthorizationUrl() {
  * Exchanges an authorization code for access + refresh tokens.
  * Saves tokens to the integrations table.
  */
-async function exchangeCodeForTokens(code) {
+async function exchangeCodeForTokens(code, userId) {
   const clientId = process.env.STRAVA_CLIENT_ID;
   const clientSecret = process.env.STRAVA_CLIENT_SECRET;
 
@@ -59,19 +60,19 @@ async function exchangeCodeForTokens(code) {
   const { access_token, refresh_token, expires_at } = data;
 
   // Save tokens to integrations table
-  const db = getDb();
   const now = new Date().toISOString();
 
-  db.prepare(`
-    INSERT INTO integrations (id, access_token, refresh_token, expires_at, status, created_at, updated_at)
-    VALUES ('strava', ?, ?, ?, 'connected', ?, ?)
+  await query(`
+    INSERT INTO integrations (id, access_token, refresh_token, expires_at, status, user_id, created_at, updated_at)
+    VALUES ('strava', ?, ?, ?, 'connected', ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       access_token = excluded.access_token,
       refresh_token = excluded.refresh_token,
       expires_at = excluded.expires_at,
       status = 'connected',
+      user_id = excluded.user_id,
       updated_at = excluded.updated_at
-  `).run(access_token, refresh_token, expires_at, now, now);
+  `, [access_token, refresh_token, expires_at, userId, now, now]);
 
   return { access_token, refresh_token, expires_at };
 }
@@ -81,8 +82,7 @@ async function exchangeCodeForTokens(code) {
  * Returns a valid access_token.
  */
 async function refreshTokenIfNeeded(userId) {
-  const db = getDb();
-  const integration = db.prepare("SELECT * FROM integrations WHERE id = 'strava' AND user_id = ?").get(userId);
+  const integration = await queryOne("SELECT * FROM integrations WHERE id = 'strava' AND user_id = ?", [userId]);
 
   if (!integration) {
     throw new Error("Integración de Strava no encontrada. Conectá tu cuenta primero");
@@ -116,9 +116,9 @@ async function refreshTokenIfNeeded(userId) {
 
   if (!response.ok) {
     const errorBody = await response.text();
-    db.prepare(`
+    await query(`
       UPDATE integrations SET status = 'error', updated_at = ? WHERE id = 'strava' AND user_id = ?
-    `).run(new Date().toISOString(), userId);
+    `, [new Date().toISOString(), userId]);
     throw new Error(`Error al renovar token de Strava: ${response.status} — ${errorBody}`);
   }
 
@@ -126,11 +126,11 @@ async function refreshTokenIfNeeded(userId) {
   const { access_token, refresh_token, expires_at } = data;
 
   // Update tokens in DB
-  db.prepare(`
+  await query(`
     UPDATE integrations
     SET access_token = ?, refresh_token = ?, expires_at = ?, status = 'connected', updated_at = ?
     WHERE id = 'strava' AND user_id = ?
-  `).run(access_token, refresh_token, expires_at, new Date().toISOString(), userId);
+  `, [access_token, refresh_token, expires_at, new Date().toISOString(), userId]);
 
   return access_token;
 }
@@ -187,16 +187,14 @@ async function fetchActivities(accessToken, after, before) {
  * @returns {{ synced: number }} Count of synced days
  */
 async function syncActivities(habitId, userId) {
-  const db = getDb();
-
   // Verify habit exists
-  const habit = db.prepare("SELECT id FROM habits WHERE id = ?").get(habitId);
+  const habit = await queryOne("SELECT id FROM habits WHERE id = ?", [habitId]);
   if (!habit) {
     throw new Error(`Hábito '${habitId}' no encontrado`);
   }
 
   // Get integration
-  const integration = db.prepare("SELECT * FROM integrations WHERE id = 'strava' AND user_id = ?").get(userId);
+  const integration = await queryOne("SELECT * FROM integrations WHERE id = 'strava' AND user_id = ?", [userId]);
   if (!integration || integration.status !== "connected") {
     throw new Error("Strava no está conectado");
   }
@@ -229,26 +227,27 @@ async function syncActivities(habitId, userId) {
     byDate[dateKey] = (byDate[dateKey] || 0) + minutes;
   }
 
-  // UPSERT contributions
-  const upsert = db.prepare(`
-    INSERT INTO contributions (habit_id, date, count, source, metadata)
-    VALUES (?, ?, ?, 'strava', '{}')
-    ON CONFLICT(habit_id, date, source) DO UPDATE SET
-      count = excluded.count
-  `);
-
-  const upsertAll = db.transaction(() => {
+  // UPSERT contributions in a transaction
+  await query('BEGIN');
+  try {
     for (const [date, count] of Object.entries(byDate)) {
-      upsert.run(habitId, date, count);
+      await query(`
+        INSERT INTO contributions (habit_id, date, count, source, metadata)
+        VALUES (?, ?, ?, 'strava', '{}')
+        ON CONFLICT(habit_id, date, source) DO UPDATE SET
+          count = excluded.count
+      `, [habitId, date, count]);
     }
-  });
-
-  upsertAll();
+    await query('COMMIT');
+  } catch (err) {
+    await query('ROLLBACK');
+    throw err;
+  }
 
   // Update last_sync_at
-  db.prepare(`
+  await query(`
     UPDATE integrations SET last_sync_at = ?, updated_at = ? WHERE id = 'strava' AND user_id = ?
-  `).run(new Date().toISOString(), new Date().toISOString(), userId);
+  `, [new Date().toISOString(), new Date().toISOString(), userId]);
 
   const totalMinutes = activities.reduce((sum, a) => sum + Math.round((a.moving_time || 0) / 60), 0);
   const dates = Object.keys(byDate).sort();

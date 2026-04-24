@@ -1,37 +1,35 @@
 import { Router } from "express";
-import { getDb } from "../db/connection.js";
+import { query, queryOne } from "../db/connection.js";
 import { createError } from "../middleware/errorHandler.js";
 
 const router = Router();
 
 // GET /api/habits — list all habits with unit info
-router.get("/", (req, res, next) => {
+router.get("/", async (req, res, next) => {
   try {
-    const db = getDb();
-    const habits = db.prepare(`
+    const { rows } = await query(`
       SELECT h.*, u.name AS unit_name, u.abbreviation AS unit_abbreviation
       FROM habits h
       JOIN units u ON h.unit_id = u.id
       WHERE h.user_id = ?
       ORDER BY h.created_at DESC
-    `).all(req.user.id);
+    `, [req.user.id]);
 
-    res.json(habits);
+    res.json(rows);
   } catch (err) {
     next(err);
   }
 });
 
 // GET /api/habits/:id — single habit with unit info
-router.get("/:id", (req, res, next) => {
+router.get("/:id", async (req, res, next) => {
   try {
-    const db = getDb();
-    const habit = db.prepare(`
+    const habit = await queryOne(`
       SELECT h.*, u.name AS unit_name, u.abbreviation AS unit_abbreviation
       FROM habits h
       JOIN units u ON h.unit_id = u.id
       WHERE h.id = ? AND h.user_id = ?
-    `).get(req.params.id, req.user.id);
+    `, [req.params.id, req.user.id]);
 
     if (!habit) {
       throw createError(404, "Hábito no encontrado");
@@ -44,9 +42,8 @@ router.get("/:id", (req, res, next) => {
 });
 
 // POST /api/habits — create habit
-router.post("/", (req, res, next) => {
+router.post("/", async (req, res, next) => {
   try {
-    const db = getDb();
     const { name, emoji, description, unit_id, minimum, type } = req.body;
 
     // Validation
@@ -67,7 +64,7 @@ router.post("/", (req, res, next) => {
     }
 
     // Verify unit exists
-    const unit = db.prepare("SELECT id FROM units WHERE id = ?").get(unit_id);
+    const unit = await queryOne("SELECT id FROM units WHERE id = ?", [unit_id]);
     if (!unit) {
       throw createError(400, "La unidad de medida no existe");
     }
@@ -75,18 +72,18 @@ router.post("/", (req, res, next) => {
     const id = "habit_" + Date.now();
     const now = new Date().toISOString();
 
-    db.prepare(`
+    await query(`
       INSERT INTO habits (id, name, emoji, description, unit_id, minimum, type, user_id, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, name.trim(), emoji || "🎯", description || "", unit_id, minimum, habitType, req.user.id, now, now);
+    `, [id, name.trim(), emoji || "🎯", description || "", unit_id, minimum, habitType, req.user.id, now, now]);
 
     // Return created habit with unit info
-    const created = db.prepare(`
+    const created = await queryOne(`
       SELECT h.*, u.name AS unit_name, u.abbreviation AS unit_abbreviation
       FROM habits h
       JOIN units u ON h.unit_id = u.id
       WHERE h.id = ?
-    `).get(id);
+    `, [id]);
 
     res.status(201).json(created);
   } catch (err) {
@@ -95,14 +92,13 @@ router.post("/", (req, res, next) => {
 });
 
 // PUT /api/habits/:id — update habit
-router.put("/:id", (req, res, next) => {
+router.put("/:id", async (req, res, next) => {
   try {
-    const db = getDb();
     const { id } = req.params;
     const { name, emoji, description, unit_id, minimum, type } = req.body;
 
     // Check habit exists
-    const existing = db.prepare("SELECT id FROM habits WHERE id = ? AND user_id = ?").get(id, req.user.id);
+    const existing = await queryOne("SELECT id FROM habits WHERE id = ? AND user_id = ?", [id, req.user.id]);
     if (!existing) {
       throw createError(404, "Hábito no encontrado");
     }
@@ -125,26 +121,26 @@ router.put("/:id", (req, res, next) => {
     }
 
     // Verify unit exists
-    const unit = db.prepare("SELECT id FROM units WHERE id = ?").get(unit_id);
+    const unit = await queryOne("SELECT id FROM units WHERE id = ?", [unit_id]);
     if (!unit) {
       throw createError(400, "La unidad de medida no existe");
     }
 
     const now = new Date().toISOString();
 
-    db.prepare(`
+    await query(`
       UPDATE habits
       SET name = ?, emoji = ?, description = ?, unit_id = ?, minimum = ?, type = ?, updated_at = ?
       WHERE id = ? AND user_id = ?
-    `).run(name.trim(), emoji || "🎯", description || "", unit_id, minimum, habitType, now, id, req.user.id);
+    `, [name.trim(), emoji || "🎯", description || "", unit_id, minimum, habitType, now, id, req.user.id]);
 
     // Return updated habit with unit info
-    const updated = db.prepare(`
+    const updated = await queryOne(`
       SELECT h.*, u.name AS unit_name, u.abbreviation AS unit_abbreviation
       FROM habits h
       JOIN units u ON h.unit_id = u.id
       WHERE h.id = ?
-    `).get(id);
+    `, [id]);
 
     res.json(updated);
   } catch (err) {
@@ -153,17 +149,16 @@ router.put("/:id", (req, res, next) => {
 });
 
 // DELETE /api/habits/:id — delete habit (CASCADE deletes contributions)
-router.delete("/:id", (req, res, next) => {
+router.delete("/:id", async (req, res, next) => {
   try {
-    const db = getDb();
     const { id } = req.params;
 
-    const existing = db.prepare("SELECT id FROM habits WHERE id = ? AND user_id = ?").get(id, req.user.id);
+    const existing = await queryOne("SELECT id FROM habits WHERE id = ? AND user_id = ?", [id, req.user.id]);
     if (!existing) {
       throw createError(404, "Hábito no encontrado");
     }
 
-    db.prepare("DELETE FROM habits WHERE id = ? AND user_id = ?").run(id, req.user.id);
+    await query("DELETE FROM habits WHERE id = ? AND user_id = ?", [id, req.user.id]);
 
     res.status(204).end();
   } catch (err) {

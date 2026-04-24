@@ -1,4 +1,4 @@
-import { getDb } from "../db/connection.js";
+import { query, queryOne } from "../db/connection.js";
 
 const GITHUB_GRAPHQL_URL = "https://api.github.com/graphql";
 
@@ -11,7 +11,7 @@ const GITHUB_GRAPHQL_URL = "https://api.github.com/graphql";
  * @returns {Array<{ date: string, count: number }>} Flat array of daily contributions
  */
 async function fetchContributions(username, token, from, to) {
-  const query = `
+  const graphqlQuery = `
     query($username: String!, $from: DateTime!, $to: DateTime!) {
       user(login: $username) {
         contributionsCollection(from: $from, to: $to) {
@@ -36,7 +36,7 @@ async function fetchContributions(username, token, from, to) {
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      query,
+      query: graphqlQuery,
       variables: { username, from, to },
     }),
   });
@@ -81,10 +81,8 @@ async function fetchContributions(username, token, from, to) {
  * @returns {{ synced: number }} Count of synced days
  */
 async function syncContributions(habitId) {
-  const db = getDb();
-
   // Verify habit exists
-  const habit = db.prepare("SELECT id FROM habits WHERE id = ?").get(habitId);
+  const habit = await queryOne("SELECT id FROM habits WHERE id = ?", [habitId]);
   if (!habit) {
     throw new Error(`Hábito '${habitId}' no encontrado`);
   }
@@ -98,7 +96,7 @@ async function syncContributions(habitId) {
   }
 
   // Get integration for last_sync_at
-  const integration = db.prepare("SELECT * FROM integrations WHERE id = 'github'").get();
+  const integration = await queryOne("SELECT * FROM integrations WHERE id = 'github'", []);
 
   // Calculate date range
   let from;
@@ -117,26 +115,27 @@ async function syncContributions(habitId) {
   // Filter only days with count > 0
   const withActivity = contributions.filter((c) => c.count > 0);
 
-  // UPSERT contributions
-  const upsert = db.prepare(`
-    INSERT INTO contributions (habit_id, date, count, source, metadata)
-    VALUES (?, ?, ?, 'github', '{}')
-    ON CONFLICT(habit_id, date, source) DO UPDATE SET
-      count = excluded.count
-  `);
-
-  const upsertAll = db.transaction(() => {
+  // UPSERT contributions in a transaction
+  await query('BEGIN');
+  try {
     for (const { date, count } of withActivity) {
-      upsert.run(habitId, date, count);
+      await query(`
+        INSERT INTO contributions (habit_id, date, count, source, metadata)
+        VALUES (?, ?, ?, 'github', '{}')
+        ON CONFLICT(habit_id, date, source) DO UPDATE SET
+          count = excluded.count
+      `, [habitId, date, count]);
     }
-  });
-
-  upsertAll();
+    await query('COMMIT');
+  } catch (err) {
+    await query('ROLLBACK');
+    throw err;
+  }
 
   // Ensure integration row exists and update it
   const now = new Date().toISOString();
 
-  db.prepare(`
+  await query(`
     INSERT INTO integrations (id, habit_id, status, last_sync_at, created_at, updated_at)
     VALUES ('github', ?, 'connected', ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
@@ -144,7 +143,7 @@ async function syncContributions(habitId) {
       status = 'connected',
       last_sync_at = excluded.last_sync_at,
       updated_at = excluded.updated_at
-  `).run(habitId, now, now, now);
+  `, [habitId, now, now, now]);
 
   return { synced: withActivity.length };
 }

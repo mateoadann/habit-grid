@@ -12,9 +12,10 @@ import authRouter from "./routes/auth.js";
 import syncRouter from "./routes/sync.js";
 import integrationsRouter from "./routes/integrations.js";
 import webhooksRouter from "./routes/webhooks.js";
+import cronRouter from "./routes/cron.js";
 
-function createApp() {
-  initDatabase();
+async function createApp() {
+  await initDatabase();
 
   const app = express();
   const FRONTEND_URL = process.env.FRONTEND_URL || "http://localhost:5173";
@@ -29,6 +30,7 @@ function createApp() {
   });
   app.use("/api/auth", authRouter);
   app.use("/api/webhooks", webhooksRouter);
+  app.use("/api/cron", cronRouter);
 
   // Protected routes (auth required)
   app.use("/api/habits", requireAuth, habitsRouter);

@@ -1,7 +1,7 @@
 import { Router } from "express";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
-import { getDb } from "../db/connection.js";
+import { queryOne } from "../db/connection.js";
 import { getAuthorizationUrl, exchangeCodeForTokens } from "../services/strava.js";
 import { requireAuth, getJwtSecret } from "../middleware/auth.js";
 
@@ -22,7 +22,7 @@ function getCookieOptions() {
 }
 
 // POST /api/auth/login
-router.post("/login", (req, res, next) => {
+router.post("/login", async (req, res, next) => {
   try {
     const { username, password } = req.body;
 
@@ -30,8 +30,7 @@ router.post("/login", (req, res, next) => {
       return res.status(400).json({ error: "Username y password son obligatorios" });
     }
 
-    const db = getDb();
-    const user = db.prepare("SELECT * FROM users WHERE username = ?").get(username);
+    const user = await queryOne("SELECT * FROM users WHERE username = ?", [username]);
 
     if (!user || !bcrypt.compareSync(password, user.password_hash)) {
       return res.status(401).json({ error: "Credenciales inválidas" });
@@ -62,9 +61,9 @@ router.get("/me", requireAuth, (req, res) => {
 });
 
 // GET /api/auth/strava — redirect to Strava OAuth page
-router.get("/strava", (_req, res, next) => {
+router.get("/strava", requireAuth, (req, res, next) => {
   try {
-    const authUrl = getAuthorizationUrl();
+    const authUrl = getAuthorizationUrl(req.user.id);
     res.redirect(authUrl);
   } catch (err) {
     next(err);
@@ -74,13 +73,13 @@ router.get("/strava", (_req, res, next) => {
 // GET /api/auth/strava/callback — handle OAuth callback from Strava
 router.get("/strava/callback", async (req, res) => {
   try {
-    const { code } = req.query;
+    const { code, state: userId } = req.query;
 
     if (!code) {
       return res.redirect(`${FRONTEND_URL}?strava=error&reason=no_code`);
     }
 
-    await exchangeCodeForTokens(code);
+    await exchangeCodeForTokens(code, userId);
 
     res.redirect(`${FRONTEND_URL}?strava=connected`);
   } catch (err) {

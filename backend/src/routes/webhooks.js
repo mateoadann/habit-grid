@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { getDb } from "../db/connection.js";
+import { queryOne } from "../db/connection.js";
 import { syncActivities } from "../services/strava.js";
 
 const router = Router();
@@ -32,10 +32,9 @@ router.post("/strava", async (req, res) => {
     // Trigger sync for the linked habit (fire and forget)
     setImmediate(async () => {
       try {
-        const db = getDb();
-        const integration = db.prepare(
+        const integration = await queryOne(
           "SELECT habit_id FROM integrations WHERE id = 'strava' AND status = 'connected'"
-        ).get();
+        );
 
         if (integration?.habit_id) {
           const result = await syncActivities(integration.habit_id);

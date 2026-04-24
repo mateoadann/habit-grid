@@ -1,25 +1,33 @@
-function createTables(db) {
-  db.exec(`
+import { query } from "./connection.js";
+
+async function createTables() {
+  await query(`
     CREATE TABLE IF NOT EXISTS schema_meta (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
-    );
+    )
+  `);
 
+  await query(`
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
       username TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `);
 
+  await query(`
     CREATE TABLE IF NOT EXISTS units (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       name TEXT NOT NULL UNIQUE,
       abbreviation TEXT NOT NULL UNIQUE,
-      is_predefined INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
+      is_predefined BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `);
 
+  await query(`
     CREATE TABLE IF NOT EXISTS habits (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -27,51 +35,47 @@ function createTables(db) {
       description TEXT DEFAULT '',
       unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE RESTRICT,
       minimum REAL NOT NULL DEFAULT 1,
+      type TEXT NOT NULL DEFAULT 'positive',
       user_id TEXT REFERENCES users(id),
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `);
 
+  await query(`
     CREATE TABLE IF NOT EXISTS contributions (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       habit_id TEXT NOT NULL REFERENCES habits(id) ON DELETE CASCADE,
       date TEXT NOT NULL,
       count INTEGER NOT NULL DEFAULT 1,
       source TEXT NOT NULL DEFAULT 'manual',
-      metadata TEXT NOT NULL DEFAULT '{}',
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      metadata JSONB NOT NULL DEFAULT '{}',
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
       UNIQUE(habit_id, date, source)
-    );
+    )
+  `);
 
+  await query(`
     CREATE TABLE IF NOT EXISTS integrations (
       id TEXT PRIMARY KEY,
       habit_id TEXT REFERENCES habits(id) ON DELETE SET NULL,
       access_token TEXT,
       refresh_token TEXT,
       expires_at INTEGER,
-      config TEXT NOT NULL DEFAULT '{}',
-      last_sync_at TEXT,
+      config JSONB NOT NULL DEFAULT '{}',
+      last_sync_at TIMESTAMP,
       status TEXT NOT NULL DEFAULT 'disconnected',
       user_id TEXT REFERENCES users(id),
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_contributions_habit_date
-      ON contributions(habit_id, date);
-
-    CREATE INDEX IF NOT EXISTS idx_contributions_date
-      ON contributions(date);
-
-    CREATE INDEX IF NOT EXISTS idx_habits_unit
-      ON habits(unit_id);
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
   `);
 
-  // Seed predefined units
-  const insertUnit = db.prepare(
-    "INSERT OR IGNORE INTO units (name, abbreviation, is_predefined) VALUES (?, ?, 1)"
-  );
+  await query(`CREATE INDEX IF NOT EXISTS idx_contributions_habit_date ON contributions(habit_id, date)`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_contributions_date ON contributions(date)`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_habits_unit ON habits(unit_id)`);
 
+  // Seed predefined units
   const PREDEFINED_UNITS = [
     ["Veces", "vec"],
     ["Minutos", "min"],
@@ -82,41 +86,14 @@ function createTables(db) {
     ["Repeticiones", "rep"],
   ];
 
-  const seedUnits = db.transaction(() => {
-    for (const [name, abbreviation] of PREDEFINED_UNITS) {
-      insertUnit.run(name, abbreviation);
-    }
-  });
-
-  seedUnits();
-
-  // Migrations for existing databases
-  runMigrations(db);
-
-  // Set schema version
-  db.prepare(
-    "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', '3')"
-  ).run();
-}
-
-function runMigrations(db) {
-  // Migration: add user_id to habits if missing
-  const habitsColumns = db.prepare("PRAGMA table_info(habits)").all();
-  if (!habitsColumns.find((c) => c.name === "user_id")) {
-    db.exec("ALTER TABLE habits ADD COLUMN user_id TEXT REFERENCES users(id)");
+  for (const [name, abbreviation] of PREDEFINED_UNITS) {
+    await query(
+      "INSERT INTO units (name, abbreviation, is_predefined) VALUES (?, ?, TRUE) ON CONFLICT (name) DO NOTHING",
+      [name, abbreviation]
+    );
   }
 
-  // Migration: add user_id to integrations if missing
-  const integrationsColumns = db.prepare("PRAGMA table_info(integrations)").all();
-  if (!integrationsColumns.find((c) => c.name === "user_id")) {
-    db.exec("ALTER TABLE integrations ADD COLUMN user_id TEXT REFERENCES users(id)");
-  }
-
-  // Migration: add type to habits if missing (v3)
-  const habitsColumnsV3 = db.prepare("PRAGMA table_info(habits)").all();
-  if (!habitsColumnsV3.find((c) => c.name === "type")) {
-    db.exec("ALTER TABLE habits ADD COLUMN type TEXT NOT NULL DEFAULT 'positive'");
-  }
+  await query("INSERT INTO schema_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", ["version", "3"]);
 }
 
 export { createTables };
