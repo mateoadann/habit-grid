@@ -4,12 +4,12 @@ import { createTestApp, cleanupTestDb } from "./setup.js";
 
 let app;
 
-beforeAll(() => {
-  app = createTestApp();
+beforeAll(async () => {
+  app = await createTestApp();
 });
 
-afterAll(() => {
-  cleanupTestDb();
+afterAll(async () => {
+  await cleanupTestDb();
 });
 
 describe("GET /api/health", () => {

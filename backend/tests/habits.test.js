@@ -5,13 +5,13 @@ import { createTestApp, getAuthCookie, cleanupTestDb } from "./setup.js";
 let app;
 let cookie;
 
-beforeAll(() => {
-  app = createTestApp();
+beforeAll(async () => {
+  app = await createTestApp();
   cookie = getAuthCookie();
 });
 
-afterAll(() => {
-  cleanupTestDb();
+afterAll(async () => {
+  await cleanupTestDb();
 });
 
 describe("GET /api/habits", () => {
